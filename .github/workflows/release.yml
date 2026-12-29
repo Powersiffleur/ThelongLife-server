@@ -1,0 +1,56 @@
+name: Linux server release
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    container: rust:1.88-bookworm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build locked Rust sources
+        run: |
+          apt-get -qq update
+          apt-get install -y --no-install-recommends unzip
+          unzip -q TLL-Serveur-GitHub.zip Cargo.toml Cargo.lock "src/*.rs" -d server-source
+          cargo build --manifest-path server-source/Cargo.toml --release --locked --bin tll-server
+          install -D -m 755 server-source/target/release/tll-server package/tll-server
+          tar -czf "tll-server-linux-${{ matrix.arch }}.tar.gz" -C package tll-server
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tll-server-linux-${{ matrix.arch }}
+          path: tll-server-linux-${{ matrix.arch }}.tar.gz
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish new version
+        run: |
+          version=$(unzip -p TLL-Serveur-GitHub.zip Cargo.toml | sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' | head -n 1)
+          test -n "$version"
+          tag="v$version"
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$tag" tll-server-linux-*.tar.gz --target "$GITHUB_SHA" --generate-notes --repo "$GITHUB_REPOSITORY"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
